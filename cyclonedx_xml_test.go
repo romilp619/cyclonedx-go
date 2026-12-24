@@ -18,6 +18,7 @@
 package cyclonedx
 
 import (
+	"bytes"
 	"encoding/xml"
 	"testing"
 
@@ -292,6 +293,176 @@ func TestLicenses_UnmarshalXML(t *testing.T) {
 	licenses = new(Licenses)
 	err = xml.Unmarshal([]byte("<Licenses><somethingElse>expressionValue</somethingElse></Licenses>"), licenses)
 	assert.Error(t, err)
+}
+
+func TestLicenses_XMLRoundTripExpressionLicensingAndProperties(t *testing.T) {
+	ack := LicenseAcknowledgementDeclared
+	properties := []Property{{Name: "example:team", Value: "build"}}
+	details := []LicenseExpressionDetail{{
+		LicenseIdentifier: "MIT",
+		URL:               "https://opensource.org/licenses/MIT",
+	}}
+
+	t.Run("plain expression stays a simple expression element", func(t *testing.T) {
+		original := Licenses{
+			LicenseChoice{Expression: "MIT OR Apache-2.0"},
+		}
+
+		xmlBytes, err := xml.MarshalIndent(original, "", "  ")
+		require.NoError(t, err)
+		assert.Equal(t, `<Licenses>
+  <expression>MIT OR Apache-2.0</expression>
+</Licenses>`, string(xmlBytes))
+		assert.NotContains(t, string(xmlBytes), "expression-detailed")
+
+		decoded := new(Licenses)
+		require.NoError(t, xml.Unmarshal(xmlBytes, decoded))
+		require.Len(t, *decoded, 1)
+		assert.Equal(t, "MIT OR Apache-2.0", (*decoded)[0].Expression)
+		assert.Nil(t, (*decoded)[0].Licensing)
+		assert.Nil(t, (*decoded)[0].Properties)
+		assert.Nil(t, (*decoded)[0].ExpressionDetails)
+	})
+
+	t.Run("expression with licensing and properties uses expression-detailed", func(t *testing.T) {
+		original := Licenses{
+			LicenseChoice{
+				Expression:      "MIT OR Apache-2.0",
+				Acknowledgement: &ack,
+				BOMRef:          "license-expr-1",
+				Licensing:       &Licensing{PurchaseOrder: "PO-42"},
+				Properties:      &properties,
+			},
+		}
+
+		xmlBytes, err := xml.MarshalIndent(original, "", "  ")
+		require.NoError(t, err)
+		assert.Equal(t, `<Licenses>
+  <expression-detailed expression="MIT OR Apache-2.0" acknowledgement="declared" bom-ref="license-expr-1">
+    <licensing>
+      <purchaseOrder>PO-42</purchaseOrder>
+    </licensing>
+    <properties>
+      <property name="example:team">build</property>
+    </properties>
+  </expression-detailed>
+</Licenses>`, string(xmlBytes))
+
+		decoded := new(Licenses)
+		require.NoError(t, xml.Unmarshal(xmlBytes, decoded))
+		require.Len(t, *decoded, 1)
+		got := (*decoded)[0]
+		assert.Equal(t, original[0].Expression, got.Expression)
+		assert.Equal(t, original[0].BOMRef, got.BOMRef)
+		require.NotNil(t, got.Acknowledgement)
+		assert.Equal(t, ack, *got.Acknowledgement)
+		require.NotNil(t, got.Licensing)
+		assert.Equal(t, "PO-42", got.Licensing.PurchaseOrder)
+		require.NotNil(t, got.Properties)
+		assert.Equal(t, properties, *got.Properties)
+		assert.Nil(t, got.ExpressionDetails)
+	})
+
+	t.Run("expression-detailed with zero details still decodes licensing and properties", func(t *testing.T) {
+		decoded := new(Licenses)
+		err := xml.Unmarshal([]byte(`
+<Licenses>
+  <expression-detailed expression="MIT OR Apache-2.0">
+    <licensing>
+      <purchaseOrder>PO-42</purchaseOrder>
+    </licensing>
+    <properties>
+      <property name="example:team">build</property>
+    </properties>
+  </expression-detailed>
+</Licenses>`), decoded)
+		require.NoError(t, err)
+		require.Len(t, *decoded, 1)
+		got := (*decoded)[0]
+		assert.Equal(t, "MIT OR Apache-2.0", got.Expression)
+		require.NotNil(t, got.Licensing)
+		assert.Equal(t, "PO-42", got.Licensing.PurchaseOrder)
+		require.NotNil(t, got.Properties)
+		require.Len(t, *got.Properties, 1)
+		assert.Equal(t, "example:team", (*got.Properties)[0].Name)
+		assert.Equal(t, "build", (*got.Properties)[0].Value)
+		assert.Nil(t, got.ExpressionDetails)
+	})
+
+	t.Run("expression details keep licensing and properties", func(t *testing.T) {
+		original := Licenses{
+			LicenseChoice{
+				Expression:        "MIT OR Apache-2.0",
+				ExpressionDetails: &details,
+				Licensing:         &Licensing{PurchaseOrder: "PO-42"},
+				Properties:        &properties,
+			},
+		}
+
+		xmlBytes, err := xml.Marshal(original)
+		require.NoError(t, err)
+
+		decoded := new(Licenses)
+		require.NoError(t, xml.Unmarshal(xmlBytes, decoded))
+		require.Len(t, *decoded, 1)
+		got := (*decoded)[0]
+		assert.Equal(t, original[0].Expression, got.Expression)
+		require.NotNil(t, got.ExpressionDetails)
+		require.Len(t, *got.ExpressionDetails, 1)
+		assert.Equal(t, "MIT", (*got.ExpressionDetails)[0].LicenseIdentifier)
+		assert.Equal(t, "https://opensource.org/licenses/MIT", (*got.ExpressionDetails)[0].URL)
+		require.NotNil(t, got.Licensing)
+		assert.Equal(t, "PO-42", got.Licensing.PurchaseOrder)
+		require.NotNil(t, got.Properties)
+		assert.Equal(t, properties, *got.Properties)
+	})
+}
+
+func TestBOM_XMLRoundTripLicenseExpressionLicensingAndProperties(t *testing.T) {
+	bom := NewBOM()
+	bom.Metadata = &Metadata{Licenses: &Licenses{{
+		Expression: "MIT OR Apache-2.0",
+		Licensing:  &Licensing{PurchaseOrder: "PO-42"},
+		Properties: &[]Property{{Name: "example:team", Value: "build"}},
+	}}}
+
+	buf := new(bytes.Buffer)
+	require.NoError(t, NewBOMEncoder(buf, BOMFileFormatXML).SetPretty(true).Encode(bom))
+	assert.Contains(t, buf.String(), "<expression-detailed")
+	assert.Contains(t, buf.String(), "<purchaseOrder>PO-42</purchaseOrder>")
+	assert.Contains(t, buf.String(), `<property name="example:team">build</property>`)
+
+	var decoded BOM
+	require.NoError(t, NewBOMDecoder(bytes.NewReader(buf.Bytes()), BOMFileFormatXML).Decode(&decoded))
+	require.NotNil(t, decoded.Metadata)
+	require.NotNil(t, decoded.Metadata.Licenses)
+	require.Len(t, *decoded.Metadata.Licenses, 1)
+	got := (*decoded.Metadata.Licenses)[0]
+	assert.Equal(t, "MIT OR Apache-2.0", got.Expression)
+	require.NotNil(t, got.Licensing)
+	assert.Equal(t, "PO-42", got.Licensing.PurchaseOrder)
+	require.NotNil(t, got.Properties)
+	require.Len(t, *got.Properties, 1)
+	assert.Equal(t, "example:team", (*got.Properties)[0].Name)
+	assert.Equal(t, "build", (*got.Properties)[0].Value)
+
+	plain := NewBOM()
+	plain.Metadata = &Metadata{Licenses: &Licenses{{
+		Expression: "MIT OR Apache-2.0",
+	}}}
+	plainBuf := new(bytes.Buffer)
+	require.NoError(t, NewBOMEncoder(plainBuf, BOMFileFormatXML).SetPretty(true).Encode(plain))
+	assert.Contains(t, plainBuf.String(), "<expression>MIT OR Apache-2.0</expression>")
+	assert.NotContains(t, plainBuf.String(), "expression-detailed")
+
+	var decodedPlain BOM
+	require.NoError(t, NewBOMDecoder(bytes.NewReader(plainBuf.Bytes()), BOMFileFormatXML).Decode(&decodedPlain))
+	require.NotNil(t, decodedPlain.Metadata)
+	require.NotNil(t, decodedPlain.Metadata.Licenses)
+	require.Len(t, *decodedPlain.Metadata.Licenses, 1)
+	assert.Equal(t, "MIT OR Apache-2.0", (*decodedPlain.Metadata.Licenses)[0].Expression)
+	assert.Nil(t, (*decodedPlain.Metadata.Licenses)[0].Licensing)
+	assert.Nil(t, (*decodedPlain.Metadata.Licenses)[0].Properties)
 }
 
 func TestMLDatasetChoice_MarshalXML(t *testing.T) {
