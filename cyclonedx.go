@@ -611,7 +611,7 @@ type PatentChoice struct {
 type EvidenceData struct {
 	Name           string                `json:"name,omitempty" xml:"name,omitempty"`
 	Contents       *EvidenceDataContents `json:"contents,omitempty" xml:"contents,omitempty"`
-	Classification *DataClassification   `json:"classification,omitempty" xml:"data>classification,omitempty"`
+	Classification string                `json:"classification,omitempty" xml:"classification,omitempty"`
 	SensitiveData  *[]string             `json:"sensitiveData,omitempty" xml:"sensitiveData,omitempty"`
 	Governance     *DataGovernance       `json:"governance,omitempty" xml:"governance,omitempty"`
 }
