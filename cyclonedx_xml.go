@@ -205,11 +205,21 @@ type licenseExpressionXML struct {
 }
 
 // licenseExpressionDetailedXML is used for marshaling/unmarshaling the <expression-detailed> element.
+// Field order matches the CycloneDX 1.7 XSD sequence: details, licensing, properties.
 type licenseExpressionDetailedXML struct {
 	Expression      string                       `xml:"expression,attr"`
 	Acknowledgement string                       `xml:"acknowledgement,attr,omitempty"`
 	BOMRef          string                       `xml:"bom-ref,attr,omitempty"`
 	Details         []licenseExpressionDetailXML `xml:"details"`
+	Licensing       *Licensing                   `xml:"licensing,omitempty"`
+	Properties      *[]Property                  `xml:"properties>property,omitempty"`
+}
+
+// licenseChoiceNeedsDetailedExpression reports whether an expression must be
+// encoded as <expression-detailed>. The simple <expression> element cannot
+// carry licensing, properties, or per-identifier details.
+func licenseChoiceNeedsDetailedExpression(choice LicenseChoice) bool {
+	return choice.ExpressionDetails != nil || choice.Licensing != nil || choice.Properties != nil
 }
 
 type licenseExpressionDetailXML struct {
@@ -241,19 +251,24 @@ func (l Licenses) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
 			if choice.Acknowledgement != nil {
 				ackStr = string(*choice.Acknowledgement)
 			}
-			if choice.ExpressionDetails != nil {
-				// Use expression-detailed element when expressionDetails are present
+			if licenseChoiceNeedsDetailedExpression(choice) {
+				// Use expression-detailed when details, licensing, or properties are present.
+				// The 1.7 schema allows expression-detailed with zero details children.
 				detailed := licenseExpressionDetailedXML{
 					Expression:      choice.Expression,
 					Acknowledgement: ackStr,
 					BOMRef:          choice.BOMRef,
+					Licensing:       choice.Licensing,
+					Properties:      choice.Properties,
 				}
-				for _, d := range *choice.ExpressionDetails {
-					detailed.Details = append(detailed.Details, licenseExpressionDetailXML{
-						LicenseIdentifier: d.LicenseIdentifier,
-						Text:              d.Text,
-						URL:               d.URL,
-					})
+				if choice.ExpressionDetails != nil {
+					for _, d := range *choice.ExpressionDetails {
+						detailed.Details = append(detailed.Details, licenseExpressionDetailXML{
+							LicenseIdentifier: d.LicenseIdentifier,
+							Text:              d.Text,
+							URL:               d.URL,
+						})
+					}
 				}
 				if err := e.EncodeElement(detailed, xml.StartElement{Name: xml.Name{Local: "expression-detailed"}}); err != nil {
 					return err
@@ -311,6 +326,8 @@ func (l *Licenses) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
 				choice := LicenseChoice{
 					Expression: detailed.Expression,
 					BOMRef:     detailed.BOMRef,
+					Licensing:  detailed.Licensing,
+					Properties: detailed.Properties,
 				}
 				if detailed.Acknowledgement != "" {
 					ack := LicenseAcknowledgement(detailed.Acknowledgement)
